@@ -7,6 +7,7 @@ import api from "../../../../api"
 import Pagination from "../../../../components/Pagination"
 import { useInstructionSearch } from "../../../../hooks/useInstructionSearch"
 import InstructionSearchResults from "../components/InstructionSearchResults"
+import InstructionSearchBar from "../components/InstructionSearchBar"
 
 const ViewClientInstruction = () => {
   const navigate = useNavigate()
@@ -19,14 +20,16 @@ const ViewClientInstruction = () => {
   const [recordsPerPage] = useState(10)
   // Seeded from history state so Back from an opened search result restores the search.
   const {
-    query: containerSearch,
-    setQuery: setContainerSearch,
+    search,
+    setSearchField,
+    clearSearch,
+    searchState,
     isSearching,
     results: searchResults,
     loading: searchLoading,
     error: searchError,
     retry: retrySearch,
-  } = useInstructionSearch(location.state?.containerSearch || "")
+  } = useInstructionSearch(location.state?.instructionSearch)
 
   useEffect(() => {
     const fetchClientStats = async () => {
@@ -114,7 +117,7 @@ const ViewClientInstruction = () => {
       state: {
         clientId: clientId,
         clientName: clientName,
-        containerSearch: containerSearch.trim() || undefined,
+        instructionSearch: searchState,
       },
     })
   }
@@ -134,7 +137,7 @@ const ViewClientInstruction = () => {
   // Store the search on this page's history entry first, so Back from the opened page
   // comes back to the same results rather than an empty search box.
   const rememberSearch = () =>
-    navigate(location.pathname, { replace: true, state: { ...location.state, containerSearch } })
+    navigate(location.pathname, { replace: true, state: { ...location.state, instructionSearch: searchState } })
 
   const handleOpenSearchResult = (result) => {
     rememberSearch()
@@ -146,7 +149,7 @@ const ViewClientInstruction = () => {
   const handleOpenSearchResultClient = (result) => {
     rememberSearch()
     navigate("/instructions", {
-      state: { clientId: result.client, clientName: result.companyname, containerSearch: containerSearch.trim() },
+      state: { clientId: result.client, clientName: result.companyname, instructionSearch: searchState },
     })
   }
 
@@ -159,15 +162,7 @@ const ViewClientInstruction = () => {
       </div>
 
       <div className="view-client-instruction-table-container">
-        <div className="view-client-instruction-search-bar">
-          <input
-            type="text"
-            className="view-client-instruction-search-input"
-            placeholder="Search by container, client ref, booking ref, KSM ref or instruction #"
-            value={containerSearch}
-            onChange={(e) => setContainerSearch(e.target.value)}
-          />
-        </div>
+        <InstructionSearchBar search={search} onChange={setSearchField} onClear={clearSearch} />
         {loading ? (
           <p className="view-client-instruction-loading">Loading client data...</p>
         ) : error ? (

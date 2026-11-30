@@ -118,6 +118,182 @@ describe("CompanyInstructionView search", () => {
     expect(screen.queryByText("Carizo Trade")).not.toBeInTheDocument();
   });
 
+  test("searches by starting point and destination together, and shows the route", async () => {
+    api.get.mockImplementation((url) => {
+      if (url.includes("client-instruction-stats")) return Promise.resolve({ data: CLIENTS });
+      if (url.includes("/search")) {
+        return Promise.resolve({
+          data: [result({ pickup: "Durban Port", dropoff: "City Deep", matched_fields: ["Starting point", "Destination"] })],
+        });
+      }
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+
+    renderOverview();
+    await screen.findByText("Carizo Trade");
+
+    fireEvent.change(screen.getByLabelText("Starting point"), { target: { value: "Durban" } });
+    fireEvent.change(screen.getByLabelText("Destination"), { target: { value: "City Deep" } });
+
+    expect(await screen.findByText("Instruction 2383")).toBeInTheDocument();
+    expect(screen.getByText("Durban Port → City Deep")).toBeInTheDocument();
+    expect(screen.getByText("Starting point, Destination")).toBeInTheDocument();
+    // Debounced: one request carrying both route terms, no empty free-text term
+    expect(api.get).toHaveBeenCalledWith("/api/instructions/search?from=Durban&to=City+Deep");
+    expect(api.get).not.toHaveBeenCalledWith(expect.stringContaining("q="));
+
+    // Opening the client list carries the route search along
+    fireEvent.click(screen.getByText("Client list"));
+    const probe = await screen.findByTestId("probe");
+    expect(probe.textContent).toContain('"instructionSearch":{"from":"Durban","to":"City Deep"}');
+  });
+
+  test("From/To suggest known places as you type, and picking one runs the search", async () => {
+    api.get.mockImplementation((url) => {
+      if (url.includes("client-instruction-stats")) return Promise.resolve({ data: CLIENTS });
+      if (url.includes("route-places")) {
+        return Promise.resolve({
+          data: {
+            from: [
+              { name: "Durban Port", count: 40 },
+              { name: "Empty Depot to AGL Paisley", count: 12 },
+            ],
+            to: [{ name: "City Deep", count: 30 }],
+          },
+        });
+      }
+      if (url.includes("/search")) return Promise.resolve({ data: [result({ pickup: "Durban Port", dropoff: "City Deep" })] });
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+
+    renderOverview();
+    await screen.findByText("Carizo Trade");
+    expect(api.get).toHaveBeenCalledWith("/api/instructions/route-places");
+
+    const from = screen.getByLabelText("Starting point");
+    fireEvent.focus(from);
+    // Focusing an empty box lists every place, most used first
+    expect(await screen.findByRole("option", { name: /Durban Port/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Empty Depot to AGL Paisley/ })).toBeInTheDocument();
+
+    // Typing narrows it — ignoring case and spaces, like the search itself
+    fireEvent.change(from, { target: { value: "durbanp" } });
+    expect(screen.queryByRole("option", { name: /Empty Depot/ })).not.toBeInTheDocument();
+
+    // Keyboard: ↓ then Enter picks the highlighted place
+    fireEvent.keyDown(from, { key: "ArrowDown" });
+    fireEvent.keyDown(from, { key: "Enter" });
+    expect(from).toHaveValue("Durban Port");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+
+    // Mouse pick on the destination
+    const to = screen.getByLabelText("Destination");
+    fireEvent.focus(to);
+    fireEvent.mouseDown(await screen.findByRole("option", { name: /City Deep/ }));
+    expect(to).toHaveValue("City Deep");
+
+    expect(await screen.findByText("Instruction 2383")).toBeInTheDocument();
+    expect(api.get).toHaveBeenCalledWith("/api/instructions/search?from=Durban+Port&to=City+Deep");
+  });
+
+  test("text that matches no known place still searches, and says so", async () => {
+    api.get.mockImplementation((url) => {
+      if (url.includes("client-instruction-stats")) return Promise.resolve({ data: CLIENTS });
+      if (url.includes("route-places")) return Promise.resolve({ data: { from: [{ name: "Durban Port", count: 1 }], to: [] } });
+      if (url.includes("/search")) return Promise.resolve({ data: [] });
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+
+    renderOverview();
+    await screen.findByText("Carizo Trade");
+
+    const from = screen.getByLabelText("Starting point");
+    fireEvent.focus(from);
+    fireEvent.change(from, { target: { value: "Nowhere" } });
+    expect(await screen.findByText(/No starting point matches/)).toBeInTheDocument();
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/api/instructions/search?from=Nowhere"));
+  });
+
+  test("a date range on its own searches instructions created between those days", async () => {
+    api.get.mockImplementation((url) => {
+      if (url.includes("client-instruction-stats")) return Promise.resolve({ data: CLIENTS });
+      if (url.includes("/search")) {
+        return Promise.resolve({ data: [result({ matched_fields: [], startingdate: "2026-10-14T00:00:00.000Z" })] });
+      }
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+
+    renderOverview();
+    await screen.findByText("Carizo Trade");
+
+    fireEvent.click(screen.getByRole("button", { name: /Created date range: any date/ }));
+    fireEvent.change(screen.getByLabelText("Created from"), { target: { value: "2026-10-01" } });
+    fireEvent.change(screen.getByLabelText("Created to"), { target: { value: "2026-10-31" } });
+    fireEvent.click(screen.getByText("Done"));
+
+    expect(screen.getByText("1 Oct – 31 Oct 2026")).toBeInTheDocument();
+    expect(await screen.findByText("Instruction 2383")).toBeInTheDocument();
+    expect(api.get).toHaveBeenCalledWith("/api/instructions/search?dateFrom=2026-10-01&dateTo=2026-10-31");
+    expect(screen.getByText("14 Oct 2026")).toBeInTheDocument();
+    expect(screen.getByText("Date range")).toBeInTheDocument();
+
+    // The × on the field clears just the dates
+    fireEvent.click(screen.getByRole("button", { name: "Clear date range" }));
+    expect(await screen.findByText("Carizo Trade")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Created date range: any date/ })).toBeInTheDocument();
+  });
+
+  test("date presets combine with other filters", async () => {
+    api.get.mockImplementation((url) => {
+      if (url.includes("client-instruction-stats")) return Promise.resolve({ data: CLIENTS });
+      if (url.includes("/search")) return Promise.resolve({ data: [result()] });
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+
+    const iso = (d) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const today = new Date();
+    const weekAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6);
+
+    renderOverview();
+    await screen.findByText("Carizo Trade");
+
+    fireEvent.change(screen.getByLabelText("Destination"), { target: { value: "Terminal" } });
+    fireEvent.click(screen.getByRole("button", { name: /Created date range/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Last 7 days" }));
+
+    // Picking a preset closes the panel and applies straight away
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(await screen.findByText("Instruction 2383")).toBeInTheDocument();
+    expect(api.get).toHaveBeenCalledWith(
+      `/api/instructions/search?to=Terminal&dateFrom=${iso(weekAgo)}&dateTo=${iso(today)}`,
+    );
+
+    // Reopening shows the preset as selected
+    fireEvent.click(screen.getByRole("button", { name: /Created date range/ }));
+    expect(screen.getByRole("button", { name: "Last 7 days" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("Clear empties every search box and brings the client table back", async () => {
+    api.get.mockImplementation((url) => {
+      if (url.includes("client-instruction-stats")) return Promise.resolve({ data: CLIENTS });
+      if (url.includes("/search")) return Promise.resolve({ data: [result()] });
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+
+    renderOverview();
+    await screen.findByText("Carizo Trade");
+
+    typeSearch("SEP");
+    fireEvent.change(screen.getByLabelText("Starting point"), { target: { value: "Durban" } });
+    expect(await screen.findByText("Instruction 2383")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Clear all"));
+    expect(await screen.findByText("Carizo Trade")).toBeInTheDocument();
+    expect(screen.getByLabelText("Starting point")).toHaveValue("");
+    expect(screen.getByPlaceholderText(/Search by container/)).toHaveValue("");
+  });
+
   test("a failed search says so and can be retried, instead of showing every client", async () => {
     let fail = true;
     api.get.mockImplementation((url) => {
@@ -179,5 +355,37 @@ describe("CompanyInstructions search", () => {
     fireEvent.click(screen.getByText("Clear search"));
     expect(await screen.findByText("Instruction 2500")).toBeInTheDocument();
     expect(screen.queryByText("Instruction 2383")).not.toBeInTheDocument();
+  });
+
+  test("a route search arriving from the overview is applied to the client's list", async () => {
+    api.get.mockImplementation((url) => {
+      if (url === "/api/instructions/instructions") {
+        return Promise.resolve({
+          data: [
+            { m1key: 2383, client: 7, status: "New", startingdate: new Date().toISOString(), ksm_file_ref: "SEP 92" },
+            { m1key: 2500, client: 7, status: "New", startingdate: new Date().toISOString(), ksm_file_ref: "OCT 1" },
+          ],
+        });
+      }
+      if (url.includes("/search")) return Promise.resolve({ data: [result()] });
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+
+    render(
+      <MemoryRouter
+        initialEntries={[{ pathname: "/CompanyInstructions", state: { clientId: 7, clientName: "AGL", instructionSearch: { to: "City Deep" } } }]}
+      >
+        <Routes>
+          <Route path="/CompanyInstructions" element={<CompanyInstructions />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("Instruction 2383")).toBeInTheDocument();
+    expect(screen.queryByText("Instruction 2500")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Destination")).toHaveValue("City Deep");
+    expect(api.get).toHaveBeenCalledWith("/api/instructions/search?to=City+Deep&clientId=7");
+    // Place suggestions are limited to this client's instructions
+    expect(api.get).toHaveBeenCalledWith("/api/instructions/route-places?clientId=7");
   });
 });

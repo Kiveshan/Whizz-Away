@@ -1107,48 +1107,114 @@ const INSTRUCTION_SEARCH_FIELDS = [
 
 const stripSeparatorsSql = (column) => `regexp_replace(${column}, '[[:space:]-]', '', 'g')`
 
-export const searchInstructions = async ({ q, clientId } = {}) => {
-  const term = (q || "").trim()
-  // Strip separators like the SQL side does, then escape LIKE wildcards so "%" and "_"
-  // in a ref match literally instead of matching anything.
-  const normalized = term.replace(/[\s-]/g, "")
-  if (!normalized) return []
+// Strip separators like the SQL side does, then escape LIKE wildcards so "%" and "_"
+// match literally instead of matching anything.
+const normalizeSearchTerm = (value) => String(value ?? "").trim().replace(/[\s-]/g, "")
+const toLikePattern = (normalized) => `%${normalized.replace(/[\\%_]/g, "\\$&")}%`
 
-  const queryParams = [`%${normalized.replace(/[\\%_]/g, "\\$&")}%`]
-  const pattern = "$1"
+// Route filters: each one given narrows the results (AND), unlike the free-text term,
+// which may match any of its fields (OR). Same substring matching as the text search.
+const INSTRUCTION_ROUTE_FILTERS = [
+  { key: "from", label: "Starting point", column: "m.pickup" },
+  { key: "to", label: "Destination", column: "m.dropoff" },
+]
 
-  const fieldMatches = INSTRUCTION_SEARCH_FIELDS.map(({ label, column }) => ({
-    label,
-    sql: `${stripSeparatorsSql(column)} ILIKE ${pattern}`,
-  }))
+// A calendar date as YYYY-MM-DD, or null for anything else (including impossible dates
+// such as 2026-02-31), so bad input is ignored rather than reaching the SQL.
+const parseSearchDate = (value) => {
+  const text = String(value ?? "").trim()
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  if (!match) return null
+  const [y, mo, d] = match.slice(1).map(Number)
+  const date = new Date(Date.UTC(y, mo - 1, d))
+  return date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d ? text : null
+}
 
-  const containerMatchSql = `
+/**
+ * Search instructions by a free-text term (refs, containers, instruction #), by route
+ * (`from` = starting point, `to` = destination) and/or by creation date range
+ * (`dateFrom`/`dateTo`, YYYY-MM-DD, both inclusive, either may be open-ended).
+ * At least one must be given; every one given must match.
+ */
+export const searchInstructions = async ({ q, from, to, dateFrom, dateTo, clientId } = {}) => {
+  const normalized = normalizeSearchTerm(q)
+  const routeTerms = { from: normalizeSearchTerm(from), to: normalizeSearchTerm(to) }
+  let startDate = parseSearchDate(dateFrom)
+  let endDate = parseSearchDate(dateTo)
+  // A range entered back to front still means "between these two days".
+  if (startDate && endDate && startDate > endDate) [startDate, endDate] = [endDate, startDate]
+  if (!normalized && !routeTerms.from && !routeTerms.to && !startDate && !endDate) return []
+
+  const queryParams = []
+  const conditions = []
+  // Every labelled check, so the UI can show what each result matched on.
+  const labelledMatches = []
+
+  // Kept so matched_containers can be reported; null when there is no text term.
+  let containerMatchSql = null
+
+  if (normalized) {
+    queryParams.push(toLikePattern(normalized))
+    const pattern = `$${queryParams.length}`
+
+    const fieldMatches = INSTRUCTION_SEARCH_FIELDS.map(({ label, column }) => ({
+      label,
+      sql: `${stripSeparatorsSql(column)} ILIKE ${pattern}`,
+    }))
+
+    containerMatchSql = `
     FROM public.container cn
     WHERE cn.m1key = m.m1key AND ${stripSeparatorsSql("cn.containernum")} ILIKE ${pattern}`
-  fieldMatches.push({ label: "Container", sql: `EXISTS (SELECT 1 ${containerMatchSql})` })
+    fieldMatches.push({ label: "Container", sql: `EXISTS (SELECT 1 ${containerMatchSql})` })
 
-  // Instruction key is matched exactly (a substring match on "12" would hit 112, 1200, ...).
-  // Compared as text so an over-long digit string can't overflow the integer cast.
-  if (/^\d+$/.test(normalized)) {
-    queryParams.push(normalized.replace(/^0+(?=\d)/, ""))
-    fieldMatches.push({ label: "Instruction #", sql: `m.m1key::text = $${queryParams.length}` })
+    // Instruction key is matched exactly (a substring match on "12" would hit 112, 1200, ...).
+    // Compared as text so an over-long digit string can't overflow the integer cast.
+    if (/^\d+$/.test(normalized)) {
+      queryParams.push(normalized.replace(/^0+(?=\d)/, ""))
+      fieldMatches.push({ label: "Instruction #", sql: `m.m1key::text = $${queryParams.length}` })
+    }
+
+    conditions.push(`(${fieldMatches.map((f) => f.sql).join(" OR ")})`)
+    labelledMatches.push(...fieldMatches)
   }
 
-  const conditions = [`(${fieldMatches.map((f) => f.sql).join(" OR ")})`]
+  for (const { key, label, column } of INSTRUCTION_ROUTE_FILTERS) {
+    if (!routeTerms[key]) continue
+    queryParams.push(toLikePattern(routeTerms[key]))
+    const sql = `${stripSeparatorsSql(column)} ILIKE $${queryParams.length}`
+    conditions.push(sql)
+    labelledMatches.push({ label, sql })
+  }
+
+  // Whole days: the end date includes everything created on that day.
+  if (startDate) {
+    queryParams.push(startDate)
+    conditions.push(`m.created_at >= $${queryParams.length}::date`)
+  }
+  if (endDate) {
+    queryParams.push(endDate)
+    conditions.push(`m.created_at < $${queryParams.length}::date + 1`)
+  }
 
   if (clientId) {
     queryParams.push(clientId)
     conditions.push(`m.client = $${queryParams.length}`)
   }
 
-  const matchedFieldsSql = `array_remove(ARRAY[${fieldMatches
+  const matchedFieldsSql = `array_remove(ARRAY[${labelledMatches
     .map((f) => `CASE WHEN ${f.sql} THEN '${f.label}' END`)
-    .join(", ")}], NULL)`
+    .join(", ")}]::text[], NULL)`
+
+  const matchedContainersSql = containerMatchSql
+    ? `(SELECT string_agg(DISTINCT cn.containernum, ', ') ${containerMatchSql})`
+    : "NULL"
 
   const sql = `
     SELECT DISTINCT ON (m.m1key)
       ${matchedFieldsSql} AS matched_fields,
-      (SELECT string_agg(DISTINCT cn.containernum, ', ') ${containerMatchSql}) AS matched_containers,
+      ${matchedContainersSql} AS matched_containers,
+      m.pickup,
+      m.dropoff,
       m.m1key,
       m."clientFileRef" AS fileno,
       m."clientFileRef" AS client_ref,
@@ -1185,6 +1251,48 @@ export const searchInstructions = async ({ q, clientId } = {}) => {
     return result.recordset || result.rows || []
   } catch (error) {
     console.error(`[${new Date().toISOString()}] searchInstructions: Error:`, error)
+    throw error
+  }
+}
+
+/**
+ * Places used as starting points and destinations on existing instructions, for the
+ * search bar's From/To suggestions. Spellings that only differ in case/spacing
+ * (public.norm_route) are merged under the most used one. Most used places first.
+ *
+ * @returns {Promise<{from: {name: string, count: number}[], to: {name: string, count: number}[]}>}
+ */
+export const getInstructionRoutePlaces = async ({ clientId } = {}) => {
+  const queryParams = []
+  let clientFilter = ""
+  if (clientId) {
+    queryParams.push(clientId)
+    clientFilter = `AND m.client = $1`
+  }
+
+  const placesSql = (column) => `
+    SELECT name, count::int AS count FROM (
+      SELECT
+        lower(public.norm_route(m.${column})) AS place_key,
+        mode() WITHIN GROUP (ORDER BY public.norm_route(m.${column})) AS name,
+        COUNT(*) AS count
+      FROM public.m1_controller m
+      WHERE public.norm_route(m.${column}) <> '' ${clientFilter}
+      GROUP BY 1
+    ) places
+    ORDER BY count DESC, name`
+
+  try {
+    const [from, to] = await Promise.all([
+      query(placesSql("pickup"), queryParams),
+      query(placesSql("dropoff"), queryParams),
+    ])
+    return {
+      from: from.recordset || from.rows || [],
+      to: to.recordset || to.rows || [],
+    }
+  } catch (error) {
+    console.error(`[${new Date().toISOString()}] getInstructionRoutePlaces: Error:`, error)
     throw error
   }
 }
