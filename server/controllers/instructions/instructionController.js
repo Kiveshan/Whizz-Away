@@ -19,6 +19,7 @@ import {
   deleteContainerAndLegs,
   getClientSetRate,
   searchInstructions,
+  getInstructionRoutePlaces,
 } from "../../models/instructions/instructionModel.js"
 import { auditFromReq, getClientName } from "../../utils/auditLogger.js"
 import { diffInstruction } from "../../utils/auditChanges.js"
@@ -366,11 +367,21 @@ export const getInstructionsHandler = async (req, res) => {
 
 export const searchInstructionsHandler = async (req, res) => {
   try {
-    const { q, clientId } = req.query
-    const results = await searchInstructions({ q, clientId })
+    const { q, from, to, dateFrom, dateTo, clientId } = req.query
+    const results = await searchInstructions({ q, from, to, dateFrom, dateTo, clientId })
     res.json(results)
   } catch (error) {
     console.error("Error in searchInstructionsHandler:", error)
+    res.status(500).json({ error: error.message })
+  }
+}
+
+export const getInstructionRoutePlacesHandler = async (req, res) => {
+  try {
+    const { clientId } = req.query
+    res.json(await getInstructionRoutePlaces({ clientId }))
+  } catch (error) {
+    console.error("Error in getInstructionRoutePlacesHandler:", error)
     res.status(500).json({ error: error.message })
   }
 }

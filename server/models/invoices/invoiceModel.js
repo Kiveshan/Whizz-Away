@@ -814,6 +814,8 @@ const getInstructionDetailsForPreview = async (instructionId) => {
             add_surcharges: row.add_surcharges || false,
             hazardous: row.hazardous || false,
             surcharge_amount: row.surcharge_amount || 0,
+            is_12m_surcharge: row.is_12m_surcharge || false,
+            surcharge_12m_amount: row.surcharge_12m_amount || 0,
             hazardous_amount: row.hazardous_amount || 0,
             vgm: row.vgm || false,
             vgm_amount: row.vgm_amount || 0,
