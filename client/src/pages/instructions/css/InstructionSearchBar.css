@@ -1,0 +1,455 @@
+/* Shared instruction search bar: free-text search + From/To route, in one compact row. */
+
+.instruction-search-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  box-sizing: border-box;
+  width: calc(100% - 32px);
+  max-width: 1100px;
+  margin: 6px auto 10px;
+  padding: 8px 10px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  font-family: Arial, sans-serif;
+  text-align: left;
+}
+
+.instruction-search-bar-text {
+  flex: 1 1 320px;
+}
+
+.instruction-search-bar-route {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+}
+
+.instruction-search-bar-route .instruction-search-bar-field {
+  width: 190px;
+}
+
+.instruction-search-bar-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.instruction-search-bar-icon {
+  position: absolute;
+  left: 10px;
+  display: flex;
+  color: #9ca3af;
+  pointer-events: none;
+  transition: color 0.15s ease;
+}
+
+.instruction-search-bar-field:focus-within .instruction-search-bar-icon {
+  color: #3b82f6;
+}
+
+.instruction-search-bar-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px 0 32px;
+  font-size: 14px;
+  font-family: inherit;
+  color: #1f2937;
+  background: #f9fafb;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  outline: none;
+  text-overflow: ellipsis;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.instruction-search-bar-input::placeholder {
+  color: #9ca3af;
+}
+
+.instruction-search-bar-input:hover {
+  border-color: #9ca3af;
+}
+
+.instruction-search-bar-input:focus {
+  background: #ffffff;
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
+}
+
+/* A box in use stays highlighted, so it's obvious which filters are active. */
+.instruction-search-bar-input:not(:placeholder-shown) {
+  background: #ffffff;
+  border-color: #93c5fd;
+}
+
+.instruction-search-bar-swap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: #3b82f6;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.2s ease;
+}
+
+.instruction-search-bar-swap:hover:not(:disabled) {
+  background: #dbeafe;
+  transform: rotate(180deg);
+}
+
+.instruction-search-bar-swap:disabled {
+  color: #9ca3af;
+  background: #f3f4f6;
+  border-color: #e5e7eb;
+  cursor: default;
+}
+
+.instruction-search-bar-clear {
+  flex: none;
+  padding: 4px 8px;
+  font-size: 13px;
+  font-family: inherit;
+  font-weight: bold;
+  color: #3b82f6;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.instruction-search-bar-clear:hover:not(:disabled) {
+  background: #eff6ff;
+}
+
+/* Keeps its space when empty so the row doesn't shift as you start typing. */
+.instruction-search-bar-clear:disabled {
+  visibility: hidden;
+}
+
+.instruction-search-bar-swap:focus-visible,
+.instruction-search-bar-clear:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.3);
+}
+
+/* ---- Type-ahead dropdown for From / To ---- */
+
+.place-combobox-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 50;
+  box-sizing: border-box;
+  min-width: 100%;
+  width: max-content;
+  max-width: 360px;
+  max-height: 264px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+
+.place-combobox-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  font-size: 13px;
+  color: #374151;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.place-combobox-option.active {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.place-combobox-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* How many instructions use this place. */
+.place-combobox-count {
+  flex: none;
+  min-width: 22px;
+  padding: 1px 6px;
+  font-size: 11px;
+  text-align: center;
+  color: #6b7280;
+  background: #f3f4f6;
+  border-radius: 999px;
+}
+
+.place-combobox-option.active .place-combobox-count {
+  color: #1d4ed8;
+  background: #dbeafe;
+}
+
+.place-combobox-empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+/* ---- Created date range ---- */
+
+.date-range {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.date-range-trigger {
+  position: relative;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 200px;
+  height: 34px;
+  padding: 0 28px 0 32px;
+  font-size: 14px;
+  font-family: inherit;
+  color: #1f2937;
+  text-align: left;
+  background: #f9fafb;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.date-range-trigger:hover {
+  border-color: #9ca3af;
+}
+
+.date-range-trigger.has-value {
+  background: #ffffff;
+  border-color: #93c5fd;
+}
+
+.date-range-trigger.open,
+.date-range-trigger:focus-visible {
+  outline: none;
+  background: #ffffff;
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
+}
+
+.date-range-trigger.open .instruction-search-bar-icon,
+.date-range-trigger.has-value .instruction-search-bar-icon {
+  color: #3b82f6;
+}
+
+.date-range-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.date-range-summary.placeholder {
+  color: #9ca3af;
+}
+
+.date-range-reset {
+  position: absolute;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+  color: #6b7280;
+  background: none;
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.date-range-reset:hover {
+  color: #1f2937;
+  background: #f3f4f6;
+}
+
+.date-range-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 50;
+  box-sizing: border-box;
+  width: 330px;
+  padding: 12px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  text-align: left;
+}
+
+.date-range-heading {
+  margin-bottom: 8px;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #6b7280;
+}
+
+.date-range-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.date-range-preset {
+  padding: 5px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  color: #374151;
+  background: #f3f4f6;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.date-range-preset:hover {
+  background: #e5e7eb;
+}
+
+.date-range-preset.active {
+  color: #1d4ed8;
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  font-weight: bold;
+}
+
+.date-range-inputs {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #f3f4f6;
+}
+
+.date-range-input {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.date-range-input input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  font-size: 13px;
+  font-family: inherit;
+  color: #1f2937;
+  background: #f9fafb;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  outline: none;
+}
+
+.date-range-input input:focus {
+  background: #ffffff;
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
+}
+
+.date-range-dash {
+  padding-bottom: 8px;
+  color: #9ca3af;
+}
+
+.date-range-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.date-range-link {
+  padding: 4px 6px;
+  font-size: 13px;
+  font-family: inherit;
+  color: #3b82f6;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.date-range-link:disabled {
+  color: #9ca3af;
+  cursor: default;
+}
+
+.date-range-done {
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: bold;
+  font-family: inherit;
+  color: #ffffff;
+  background: #3b82f6;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.date-range-done:hover {
+  background: #2563eb;
+}
+
+@media (max-width: 640px) {
+  .date-range,
+  .date-range-trigger {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+  .date-range-panel {
+    left: 0;
+    right: auto;
+    width: min(330px, calc(100vw - 48px));
+  }
+
+  .instruction-search-bar-route {
+    flex: 1 1 100%;
+  }
+  .instruction-search-bar-route .instruction-search-bar-field {
+    flex: 1 1 0;
+    width: auto;
+  }
+}

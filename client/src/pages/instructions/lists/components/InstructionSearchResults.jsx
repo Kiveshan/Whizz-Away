@@ -17,6 +17,20 @@ const describeMatch = (result) =>
     )
     .join(", ")
 
+// A date-only search has no field matches; every result is in the range by definition.
+const describeMatchOrRange = (result) => describeMatch(result) || "Date range"
+
+const formatCreated = (value) => {
+  if (!value) return ""
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })
+}
+
+const describeRoute = (result) =>
+  result.pickup || result.dropoff ? `${result.pickup || "?"} → ${result.dropoff || "?"}` : ""
+
 // Single-line cell that truncates with "…". When its text doesn't fit, clicking it expands
 // the whole row so every cell wraps to show its full text; clicking again collapses it.
 const Cell = ({ value, expanded, onToggle, layoutVersion }) => {
@@ -107,7 +121,7 @@ const InstructionSearchResults = ({
 
   const messageRow = (content) => (
     <tr>
-      <td colSpan="8" className="instruction-search-results-message">
+      <td colSpan="10" className="instruction-search-results-message">
         {content}
       </td>
     </tr>
@@ -125,14 +139,16 @@ const InstructionSearchResults = ({
 
       <table ref={tableRef} className="instruction-search-results">
         <colgroup>
-          <col style={{ width: "11%" }} />
-          <col style={{ width: "19%" }} />
-          <col style={{ width: "10%" }} />
-          <col style={{ width: "12%" }} />
-          <col style={{ width: "13%" }} />
-          <col style={{ width: "13%" }} />
           <col style={{ width: "9%" }} />
           <col style={{ width: "13%" }} />
+          <col style={{ width: "8%" }} />
+          <col style={{ width: "9%" }} />
+          <col style={{ width: "9%" }} />
+          <col style={{ width: "15%" }} />
+          <col style={{ width: "9%" }} />
+          <col style={{ width: "9%" }} />
+          <col style={{ width: "7%" }} />
+          <col style={{ width: "12%" }} />
         </colgroup>
         <thead>
           <tr>
@@ -141,6 +157,8 @@ const InstructionSearchResults = ({
             <th>KSM File Ref</th>
             <th>Client Ref</th>
             <th>Booking Ref</th>
+            <th>Route</th>
+            <th>Created</th>
             <th>Matched On</th>
             <th>Status</th>
             <th>Actions</th>
@@ -159,9 +177,7 @@ const InstructionSearchResults = ({
                   </>,
                 )
               : sorted.length === 0
-                ? messageRow(
-                    "No instructions match that container, client ref, booking ref, KSM ref or instruction #",
-                  )
+                ? messageRow("No instructions match your search")
                 : pageRows.map((result) => {
                     const expanded = expandedKeys.has(result.m1key)
                     const cell = (value) => (
@@ -179,7 +195,9 @@ const InstructionSearchResults = ({
                         {cell(result.ksm_file_ref)}
                         {cell(result.client_ref)}
                         {cell(result.booking_ref)}
-                        {cell(describeMatch(result))}
+                        {cell(describeRoute(result))}
+                        {cell(formatCreated(result.startingdate))}
+                        {cell(describeMatchOrRange(result))}
                         {cell(result.status)}
                         <td>
                           <div className="instruction-search-results-actions">

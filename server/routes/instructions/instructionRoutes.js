@@ -6,6 +6,7 @@ import {
   getClientInstructionStatsHandler,
   getInstructionsHandler,
   searchInstructionsHandler,
+  getInstructionRoutePlacesHandler,
   getInstructionByIdHandler,
   updateContainersHandler,
   getActiveClientsHandler,
@@ -46,6 +47,7 @@ router.post("/save-instruction", verifyToken, validate(instructionSaveSchema), s
 router.get("/client-instruction-stats", getClientInstructionStatsHandler)
 router.get("/instructions", getInstructionsHandler)
 router.get("/search", searchInstructionsHandler)
+router.get("/route-places", getInstructionRoutePlacesHandler)
 router.get("/instruction/:id", getInstructionByIdHandler)
 router.post("/containers/:instructionId", updateContainersHandler)
 

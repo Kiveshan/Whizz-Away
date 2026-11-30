@@ -1,5 +1,22 @@
 import { pool, query } from "../../config/database.js";
 
+// Route matching for m5_client_rate lookups. Instructions store pickup/dropoff
+// as free text copied from the rate dropdown, so a plain `starting_point = $2`
+// match silently misses when the two differ only in spacing or case — e.g.
+// 'Empty Depot To PLP SA PMB ' vs '... PMB' left instruction 2042 with VGM R0.
+//
+// MATCH: ignore spacing/case. norm_route() is defined in migration 008
+// (unicode spaces -> space, runs collapsed, trimmed).
+// ORDER: an exact-text match still wins. Some clients have duplicate routes
+// that differ only in spacing but carry DIFFERENT prices (e.g. 'Terminal'
+// R2,022.93 vs 'Terminal ' R3,030.38); preferring the exact row keeps existing
+// instructions on the rate they have always used. The normalized match is only
+// a fallback for when no exact row exists.
+// Both expect $2 = pickup/starting point and $3 = dropoff/destination.
+const CLIENT_ROUTE_MATCH_SQL = `lower(public.norm_route(starting_point)) = lower(public.norm_route($2))
+              AND lower(public.norm_route(destination)) = lower(public.norm_route($3))`;
+const CLIENT_ROUTE_ORDER_SQL = `(starting_point = $2 AND destination = $3) DESC NULLS LAST, client_rate_id DESC`;
+
 // Fallback total-cost calculation, used only when the controller did not
 // supply a server-calculated total_cost. Derives the total from the submitted
 // rate inputs — never from a client-precomputed total.
@@ -579,9 +596,8 @@ export const saveInstruction = async ({
             SELECT surcharges, surcharge12m
             FROM public.m5_client_rate
             WHERE clientid = $1
-              AND starting_point = $2
-              AND destination = $3
-            ORDER BY client_rate_id DESC
+              AND ${CLIENT_ROUTE_MATCH_SQL}
+            ORDER BY ${CLIENT_ROUTE_ORDER_SQL}
             LIMIT 1
           `;
           const surchargeResult = await client.query(surchargeQuery, [
@@ -612,9 +628,8 @@ export const saveInstruction = async ({
             SELECT hazardous
             FROM public.m5_client_rate
             WHERE clientid = $1
-              AND starting_point = $2
-              AND destination = $3
-            ORDER BY client_rate_id DESC
+              AND ${CLIENT_ROUTE_MATCH_SQL}
+            ORDER BY ${CLIENT_ROUTE_ORDER_SQL}
             LIMIT 1
           `;
           const hazardousResult = await client.query(hazardousQuery, [
@@ -647,9 +662,8 @@ export const saveInstruction = async ({
             SELECT vgm
             FROM public.m5_client_rate
             WHERE clientid = $1
-              AND starting_point = $2
-              AND destination = $3
-            ORDER BY client_rate_id DESC
+              AND ${CLIENT_ROUTE_MATCH_SQL}
+            ORDER BY ${CLIENT_ROUTE_ORDER_SQL}
             LIMIT 1
           `;
           const vgmResult = await client.query(vgmQuery, [
@@ -1093,48 +1107,114 @@ const INSTRUCTION_SEARCH_FIELDS = [
 
 const stripSeparatorsSql = (column) => `regexp_replace(${column}, '[[:space:]-]', '', 'g')`
 
-export const searchInstructions = async ({ q, clientId } = {}) => {
-  const term = (q || "").trim()
-  // Strip separators like the SQL side does, then escape LIKE wildcards so "%" and "_"
-  // in a ref match literally instead of matching anything.
-  const normalized = term.replace(/[\s-]/g, "")
-  if (!normalized) return []
+// Strip separators like the SQL side does, then escape LIKE wildcards so "%" and "_"
+// match literally instead of matching anything.
+const normalizeSearchTerm = (value) => String(value ?? "").trim().replace(/[\s-]/g, "")
+const toLikePattern = (normalized) => `%${normalized.replace(/[\\%_]/g, "\\$&")}%`
 
-  const queryParams = [`%${normalized.replace(/[\\%_]/g, "\\$&")}%`]
-  const pattern = "$1"
+// Route filters: each one given narrows the results (AND), unlike the free-text term,
+// which may match any of its fields (OR). Same substring matching as the text search.
+const INSTRUCTION_ROUTE_FILTERS = [
+  { key: "from", label: "Starting point", column: "m.pickup" },
+  { key: "to", label: "Destination", column: "m.dropoff" },
+]
 
-  const fieldMatches = INSTRUCTION_SEARCH_FIELDS.map(({ label, column }) => ({
-    label,
-    sql: `${stripSeparatorsSql(column)} ILIKE ${pattern}`,
-  }))
+// A calendar date as YYYY-MM-DD, or null for anything else (including impossible dates
+// such as 2026-02-31), so bad input is ignored rather than reaching the SQL.
+const parseSearchDate = (value) => {
+  const text = String(value ?? "").trim()
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  if (!match) return null
+  const [y, mo, d] = match.slice(1).map(Number)
+  const date = new Date(Date.UTC(y, mo - 1, d))
+  return date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d ? text : null
+}
 
-  const containerMatchSql = `
+/**
+ * Search instructions by a free-text term (refs, containers, instruction #), by route
+ * (`from` = starting point, `to` = destination) and/or by creation date range
+ * (`dateFrom`/`dateTo`, YYYY-MM-DD, both inclusive, either may be open-ended).
+ * At least one must be given; every one given must match.
+ */
+export const searchInstructions = async ({ q, from, to, dateFrom, dateTo, clientId } = {}) => {
+  const normalized = normalizeSearchTerm(q)
+  const routeTerms = { from: normalizeSearchTerm(from), to: normalizeSearchTerm(to) }
+  let startDate = parseSearchDate(dateFrom)
+  let endDate = parseSearchDate(dateTo)
+  // A range entered back to front still means "between these two days".
+  if (startDate && endDate && startDate > endDate) [startDate, endDate] = [endDate, startDate]
+  if (!normalized && !routeTerms.from && !routeTerms.to && !startDate && !endDate) return []
+
+  const queryParams = []
+  const conditions = []
+  // Every labelled check, so the UI can show what each result matched on.
+  const labelledMatches = []
+
+  // Kept so matched_containers can be reported; null when there is no text term.
+  let containerMatchSql = null
+
+  if (normalized) {
+    queryParams.push(toLikePattern(normalized))
+    const pattern = `$${queryParams.length}`
+
+    const fieldMatches = INSTRUCTION_SEARCH_FIELDS.map(({ label, column }) => ({
+      label,
+      sql: `${stripSeparatorsSql(column)} ILIKE ${pattern}`,
+    }))
+
+    containerMatchSql = `
     FROM public.container cn
     WHERE cn.m1key = m.m1key AND ${stripSeparatorsSql("cn.containernum")} ILIKE ${pattern}`
-  fieldMatches.push({ label: "Container", sql: `EXISTS (SELECT 1 ${containerMatchSql})` })
+    fieldMatches.push({ label: "Container", sql: `EXISTS (SELECT 1 ${containerMatchSql})` })
 
-  // Instruction key is matched exactly (a substring match on "12" would hit 112, 1200, ...).
-  // Compared as text so an over-long digit string can't overflow the integer cast.
-  if (/^\d+$/.test(normalized)) {
-    queryParams.push(normalized.replace(/^0+(?=\d)/, ""))
-    fieldMatches.push({ label: "Instruction #", sql: `m.m1key::text = $${queryParams.length}` })
+    // Instruction key is matched exactly (a substring match on "12" would hit 112, 1200, ...).
+    // Compared as text so an over-long digit string can't overflow the integer cast.
+    if (/^\d+$/.test(normalized)) {
+      queryParams.push(normalized.replace(/^0+(?=\d)/, ""))
+      fieldMatches.push({ label: "Instruction #", sql: `m.m1key::text = $${queryParams.length}` })
+    }
+
+    conditions.push(`(${fieldMatches.map((f) => f.sql).join(" OR ")})`)
+    labelledMatches.push(...fieldMatches)
   }
 
-  const conditions = [`(${fieldMatches.map((f) => f.sql).join(" OR ")})`]
+  for (const { key, label, column } of INSTRUCTION_ROUTE_FILTERS) {
+    if (!routeTerms[key]) continue
+    queryParams.push(toLikePattern(routeTerms[key]))
+    const sql = `${stripSeparatorsSql(column)} ILIKE $${queryParams.length}`
+    conditions.push(sql)
+    labelledMatches.push({ label, sql })
+  }
+
+  // Whole days: the end date includes everything created on that day.
+  if (startDate) {
+    queryParams.push(startDate)
+    conditions.push(`m.created_at >= $${queryParams.length}::date`)
+  }
+  if (endDate) {
+    queryParams.push(endDate)
+    conditions.push(`m.created_at < $${queryParams.length}::date + 1`)
+  }
 
   if (clientId) {
     queryParams.push(clientId)
     conditions.push(`m.client = $${queryParams.length}`)
   }
 
-  const matchedFieldsSql = `array_remove(ARRAY[${fieldMatches
+  const matchedFieldsSql = `array_remove(ARRAY[${labelledMatches
     .map((f) => `CASE WHEN ${f.sql} THEN '${f.label}' END`)
-    .join(", ")}], NULL)`
+    .join(", ")}]::text[], NULL)`
+
+  const matchedContainersSql = containerMatchSql
+    ? `(SELECT string_agg(DISTINCT cn.containernum, ', ') ${containerMatchSql})`
+    : "NULL"
 
   const sql = `
     SELECT DISTINCT ON (m.m1key)
       ${matchedFieldsSql} AS matched_fields,
-      (SELECT string_agg(DISTINCT cn.containernum, ', ') ${containerMatchSql}) AS matched_containers,
+      ${matchedContainersSql} AS matched_containers,
+      m.pickup,
+      m.dropoff,
       m.m1key,
       m."clientFileRef" AS fileno,
       m."clientFileRef" AS client_ref,
@@ -1171,6 +1251,48 @@ export const searchInstructions = async ({ q, clientId } = {}) => {
     return result.recordset || result.rows || []
   } catch (error) {
     console.error(`[${new Date().toISOString()}] searchInstructions: Error:`, error)
+    throw error
+  }
+}
+
+/**
+ * Places used as starting points and destinations on existing instructions, for the
+ * search bar's From/To suggestions. Spellings that only differ in case/spacing
+ * (public.norm_route) are merged under the most used one. Most used places first.
+ *
+ * @returns {Promise<{from: {name: string, count: number}[], to: {name: string, count: number}[]}>}
+ */
+export const getInstructionRoutePlaces = async ({ clientId } = {}) => {
+  const queryParams = []
+  let clientFilter = ""
+  if (clientId) {
+    queryParams.push(clientId)
+    clientFilter = `AND m.client = $1`
+  }
+
+  const placesSql = (column) => `
+    SELECT name, count::int AS count FROM (
+      SELECT
+        lower(public.norm_route(m.${column})) AS place_key,
+        mode() WITHIN GROUP (ORDER BY public.norm_route(m.${column})) AS name,
+        COUNT(*) AS count
+      FROM public.m1_controller m
+      WHERE public.norm_route(m.${column}) <> '' ${clientFilter}
+      GROUP BY 1
+    ) places
+    ORDER BY count DESC, name`
+
+  try {
+    const [from, to] = await Promise.all([
+      query(placesSql("pickup"), queryParams),
+      query(placesSql("dropoff"), queryParams),
+    ])
+    return {
+      from: from.recordset || from.rows || [],
+      to: to.recordset || to.rows || [],
+    }
+  } catch (error) {
+    console.error(`[${new Date().toISOString()}] getInstructionRoutePlaces: Error:`, error)
     throw error
   }
 }
@@ -1482,12 +1604,18 @@ export const getActiveClients = async () => {
 };
 
 export const getClientStartingPoints = async (clientId) => {
+  // One entry per normalized route name, so 'X' and 'X ' no longer show up as
+  // two identical-looking options that resolve to different rate rows.
   const sql = `
-    SELECT DISTINCT starting_point
-    FROM public.m5_client_rate
-    WHERE clientid = $1 
-      AND starting_point IS NOT NULL 
-      AND starting_point IS DISTINCT FROM ''
+    SELECT starting_point
+    FROM (
+      SELECT DISTINCT ON (lower(public.norm_route(starting_point)))
+        public.norm_route(starting_point) AS starting_point
+      FROM public.m5_client_rate
+      WHERE clientid = $1
+        AND public.norm_route(starting_point) <> ''
+      ORDER BY lower(public.norm_route(starting_point)), client_rate_id DESC
+    ) s
     ORDER BY starting_point
   `;
   console.log(`[MODEL] Executing query for client ${clientId}:`, sql);
@@ -1515,12 +1643,16 @@ export const getClientDestinations = async (clientId, startingPoint) => {
   }
 
   const sql = `
-    SELECT DISTINCT destination
-    FROM public.m5_client_rate
-    WHERE clientid = $1 
-      AND starting_point = $2
-      AND destination IS NOT NULL 
-      AND destination != ''
+    SELECT destination
+    FROM (
+      SELECT DISTINCT ON (lower(public.norm_route(destination)))
+        public.norm_route(destination) AS destination
+      FROM public.m5_client_rate
+      WHERE clientid = $1
+        AND lower(public.norm_route(starting_point)) = lower(public.norm_route($2))
+        AND public.norm_route(destination) <> ''
+      ORDER BY lower(public.norm_route(destination)), client_rate_id DESC
+    ) d
     ORDER BY destination
   `;
 
@@ -1592,9 +1724,8 @@ export const getClientRates = async (clientId, start, destination) => {
       destination
     FROM public.m5_client_rate
     WHERE clientid = $1
-      AND starting_point = $2
-      AND destination = $3
-    ORDER BY client_rate_id DESC
+      AND ${CLIENT_ROUTE_MATCH_SQL}
+    ORDER BY ${CLIENT_ROUTE_ORDER_SQL}
     LIMIT 1
   `;
 
@@ -2476,9 +2607,8 @@ export const updateFCInstructionAndContainers = async (
             SELECT hazardous
             FROM public.m5_client_rate
             WHERE clientid = $1
-              AND starting_point = $2
-              AND destination = $3
-            ORDER BY client_rate_id DESC
+              AND ${CLIENT_ROUTE_MATCH_SQL}
+            ORDER BY ${CLIENT_ROUTE_ORDER_SQL}
             LIMIT 1
           `;
 
@@ -2547,9 +2677,8 @@ export const updateFCInstructionAndContainers = async (
             SELECT vgm
             FROM public.m5_client_rate
             WHERE clientid = $1
-              AND starting_point = $2
-              AND destination = $3
-            ORDER BY client_rate_id DESC
+              AND ${CLIENT_ROUTE_MATCH_SQL}
+            ORDER BY ${CLIENT_ROUTE_ORDER_SQL}
             LIMIT 1
           `;
           const vgmResult = await client.query(vgmQuery, [
@@ -2610,9 +2739,8 @@ export const updateFCInstructionAndContainers = async (
             SELECT surcharges, surcharge12m
             FROM public.m5_client_rate
             WHERE clientid = $1
-              AND starting_point = $2
-              AND destination = $3
-            ORDER BY client_rate_id DESC
+              AND ${CLIENT_ROUTE_MATCH_SQL}
+            ORDER BY ${CLIENT_ROUTE_ORDER_SQL}
             LIMIT 1
           `;
           const surchargeResult = await client.query(surchargeQuery, [
@@ -2715,9 +2843,8 @@ export const updateFCInstructionAndContainers = async (
               SELECT hazardous
               FROM public.m5_client_rate
               WHERE clientid = $1
-                AND starting_point = $2
-                AND destination = $3
-              ORDER BY client_rate_id DESC
+                AND ${CLIENT_ROUTE_MATCH_SQL}
+              ORDER BY ${CLIENT_ROUTE_ORDER_SQL}
               LIMIT 1
             `;
             
@@ -2757,9 +2884,8 @@ export const updateFCInstructionAndContainers = async (
             SELECT surcharges, surcharge12m
             FROM public.m5_client_rate
             WHERE clientid = $1
-              AND starting_point = $2
-              AND destination = $3
-            ORDER BY client_rate_id DESC
+              AND ${CLIENT_ROUTE_MATCH_SQL}
+            ORDER BY ${CLIENT_ROUTE_ORDER_SQL}
             LIMIT 1
           `;
           const surchargeResult = await client.query(surchargeQuery, [
@@ -3082,9 +3208,8 @@ export const saveInstructionAndContainers = async (
             SELECT surcharges, surcharge12m
             FROM public.m5_client_rate
             WHERE clientid = $1
-              AND starting_point = $2
-              AND destination = $3
-            ORDER BY client_rate_id DESC
+              AND ${CLIENT_ROUTE_MATCH_SQL}
+            ORDER BY ${CLIENT_ROUTE_ORDER_SQL}
             LIMIT 1
           `;
           console.log(`DEBUG: Executing surcharge query with exact params: clientId='${clientId}', pickup='${pickup}', dropoff='${dropoff}'`);
@@ -3138,9 +3263,8 @@ export const saveInstructionAndContainers = async (
             SELECT hazardous
             FROM public.m5_client_rate
             WHERE clientid = $1
-              AND starting_point = $2
-              AND destination = $3
-            ORDER BY client_rate_id DESC
+              AND ${CLIENT_ROUTE_MATCH_SQL}
+            ORDER BY ${CLIENT_ROUTE_ORDER_SQL}
             LIMIT 1
           `;
           console.log(`DEBUG: Executing hazardous query with exact params: clientId='${clientId}', pickup='${pickup}', dropoff='${dropoff}'`);
@@ -3194,9 +3318,8 @@ export const saveInstructionAndContainers = async (
             SELECT vgm
             FROM public.m5_client_rate
             WHERE clientid = $1
-              AND starting_point = $2
-              AND destination = $3
-            ORDER BY client_rate_id DESC
+              AND ${CLIENT_ROUTE_MATCH_SQL}
+            ORDER BY ${CLIENT_ROUTE_ORDER_SQL}
             LIMIT 1
           `;
           console.log(`DEBUG: Executing VGM query with exact params: clientId='${clientId}', pickup='${pickup}', dropoff='${dropoff}'`);
@@ -3396,8 +3519,8 @@ export const getClientSetRate = async (clientId, starting_point, destination) =>
   const sql = `
     SELECT set_rate, fuel_surcharge
     FROM public.m5_client_rate
-    WHERE clientid = $1 AND starting_point = $2 AND destination = $3
-    ORDER BY client_rate_id DESC
+    WHERE clientid = $1 AND ${CLIENT_ROUTE_MATCH_SQL}
+    ORDER BY ${CLIENT_ROUTE_ORDER_SQL}
     LIMIT 1
   `;
 

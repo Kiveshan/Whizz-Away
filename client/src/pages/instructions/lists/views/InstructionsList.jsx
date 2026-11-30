@@ -6,6 +6,7 @@ import "../../css/InstructionsList.css"
 import api from "../../../../api"
 import Pagination from "../../../../components/Pagination"
 import { useInstructionSearch } from "../../../../hooks/useInstructionSearch"
+import InstructionSearchBar from "../components/InstructionSearchBar"
 
 // Bell icon component with shake animation using SVG - exactly like in CompanyInstructions.jsx
 const BellIcon = () => {
@@ -96,14 +97,15 @@ const Instructions = () => {
   const [currentPage, setCurrentPage] = useState(1)
   const [recordsPerPage] = useState(10)
   const {
-    query: containerSearch,
-    setQuery: setContainerSearch,
+    search,
+    setSearchField,
+    clearSearch,
     isSearching,
     matchedKeys,
     loading: containerSearchLoading,
     error: searchError,
     retry: retrySearch,
-  } = useInstructionSearch(location.state?.containerSearch || "", clientId)
+  } = useInstructionSearch(location.state?.instructionSearch, clientId)
 
   // Add the shake animation when component mounts - exactly like in CompanyInstructions.jsx
   useEffect(() => {
@@ -433,27 +435,14 @@ const Instructions = () => {
             </button>
           </div>
         </div>
-        <div style={{ margin: "10px 0", textAlign: "center" }}>
-          <input
-            type="text"
-            placeholder="Search by container, client ref, booking ref, KSM ref or instruction #"
-            value={containerSearch}
-            onChange={(e) => setContainerSearch(e.target.value)}
-            style={{
-              padding: "6px 10px",
-              borderRadius: "4px",
-              border: "1px solid #ccc",
-              minWidth: "220px",
-            }}
-          />
-        </div>
+        <InstructionSearchBar clientId={clientId} search={search} onChange={setSearchField} />
         {isSearching && !containerSearchLoading && !searchError && (
           <div style={{ margin: "0 0 10px", textAlign: "center", fontSize: "14px", color: "#555" }}>
             {filteredInstructions.length} {filteredInstructions.length === 1 ? "match" : "matches"} across all
             months, types and statuses.{" "}
             <button
               type="button"
-              onClick={() => setContainerSearch("")}
+              onClick={clearSearch}
               style={{ background: "none", border: "none", padding: 0, color: "#1a73e8", cursor: "pointer", textDecoration: "underline", font: "inherit" }}
             >
               Clear search
@@ -499,7 +488,7 @@ const Instructions = () => {
     <tr>
       <td colSpan="10">
         {isSearching
-          ? "No instructions match that container, client ref, booking ref, KSM ref or instruction #"
+          ? "No instructions match your search"
           : "No instructions found"}
       </td>
     </tr>
