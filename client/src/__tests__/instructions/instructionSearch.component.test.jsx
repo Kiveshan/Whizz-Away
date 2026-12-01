@@ -148,6 +148,36 @@ describe("CompanyInstructionView search", () => {
     expect(probe.textContent).toContain('"instructionSearch":{"from":"Durban","to":"City Deep"}');
   });
 
+  test("an instruction found through one of its assignment legs names the leg that matched", async () => {
+    api.get.mockImplementation((url) => {
+      if (url.includes("client-instruction-stats")) return Promise.resolve({ data: CLIENTS });
+      if (url.includes("/search")) {
+        return Promise.resolve({
+          data: [
+            result({
+              pickup: "Empty Depot To PT Engeneering",
+              dropoff: "Terminal",
+              matched_fields: ["Destination", "Assignment leg"],
+              matched_legs: "Yard To Terminal",
+            }),
+          ],
+        });
+      }
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+
+    renderOverview();
+    await screen.findByText("Carizo Trade");
+
+    fireEvent.change(screen.getByLabelText("Starting point"), { target: { value: "Yard" } });
+    fireEvent.change(screen.getByLabelText("Destination"), { target: { value: "Terminal" } });
+
+    expect(await screen.findByText("Instruction 2383")).toBeInTheDocument();
+    // The instruction's own (rate) route is still shown, and the leg is named
+    expect(screen.getByText("Empty Depot To PT Engeneering → Terminal")).toBeInTheDocument();
+    expect(screen.getByText("Destination, Leg Yard To Terminal")).toBeInTheDocument();
+  });
+
   test("From/To suggest known places as you type, and picking one runs the search", async () => {
     api.get.mockImplementation((url) => {
       if (url.includes("client-instruction-stats")) return Promise.resolve({ data: CLIENTS });
