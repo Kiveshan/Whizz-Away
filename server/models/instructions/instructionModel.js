@@ -1119,6 +1119,39 @@ const INSTRUCTION_ROUTE_FILTERS = [
   { key: "to", label: "Destination", column: "m.dropoff" },
 ]
 
+// Assignment legs (legs_m2) store the driver-route name as startingpoint, e.g.
+// 'Yard To AGL Clairwood', and the end place as destination ('AGL Clairwood').
+// A leg's "from" place is the part of that name before the first ' To ' (the whole
+// name when there is none); its "to" place is the destination column. Controllers
+// search by the legs they ran ("Yard To Terminal"), which often differ from the
+// instruction's own rate route, so From/To also match legs.
+const legFromPlaceSql = (alias) => {
+  const name = `public.norm_route(${alias}.startingpoint)`
+  return `CASE WHEN strpos(lower(${name}), ' to ') > 0
+      THEN left(${name}, strpos(lower(${name}), ' to ') - 1)
+      ELSE ${name} END`
+}
+// Everything after the first ' To ' in the leg name, plus the destination, so To also
+// finds a multi-stop leg such as 'Yard To AGL Clairwood To Empty Depot' (destination
+// 'Empty Depot') when searching for AGL Clairwood.
+const legToMatchSql = (alias) => {
+  const name = `public.norm_route(${alias}.startingpoint)`
+  return `(CASE WHEN strpos(lower(${name}), ' to ') > 0
+      THEN substr(${name}, strpos(lower(${name}), ' to ') + 4)
+      ELSE '' END || ' ' || public.norm_route(${alias}.destination))`
+}
+// What a search term is matched against on a leg.
+const LEG_ROUTE_COLUMNS = {
+  from: legFromPlaceSql("l"),
+  to: legToMatchSql("l"),
+}
+// The single place offered as a suggestion for each side of a leg.
+const LEG_PLACE_COLUMNS = {
+  from: legFromPlaceSql("l"),
+  to: "public.norm_route(l.destination)",
+}
+const LEG_MATCH_LABEL = "Assignment leg"
+
 // A calendar date as YYYY-MM-DD, or null for anything else (including impossible dates
 // such as 2026-02-31), so bad input is ignored rather than reaching the SQL.
 const parseSearchDate = (value) => {
@@ -1178,12 +1211,37 @@ export const searchInstructions = async ({ q, from, to, dateFrom, dateTo, client
     labelledMatches.push(...fieldMatches)
   }
 
+  // Legs matching the route terms, computed in one pass over legs_m2 and joined in as
+  // `lh` (one row per instruction); null when there is no route term.
+  let legHitsSql = null
+
+  // A route search matches when the instruction's own route matches, or when one
+  // assignment leg matches on its own (From and To both on that same leg).
+  const instructionRouteSql = []
+  const legRouteSql = []
   for (const { key, label, column } of INSTRUCTION_ROUTE_FILTERS) {
     if (!routeTerms[key]) continue
     queryParams.push(toLikePattern(routeTerms[key]))
-    const sql = `${stripSeparatorsSql(column)} ILIKE $${queryParams.length}`
-    conditions.push(sql)
+    const pattern = `$${queryParams.length}`
+    const sql = `${stripSeparatorsSql(column)} ILIKE ${pattern}`
+    instructionRouteSql.push(sql)
     labelledMatches.push({ label, sql })
+    legRouteSql.push(`${stripSeparatorsSql(LEG_ROUTE_COLUMNS[key])} ILIKE ${pattern}`)
+  }
+  if (instructionRouteSql.length) {
+    // The leg names that matched, e.g. 'Yard To Terminal' (or 'X → Y' when the
+    // leg's name doesn't already say where it goes).
+    legHitsSql = `
+      SELECT l.m1key,
+        string_agg(DISTINCT CASE
+          WHEN strpos(lower(public.norm_route(l.startingpoint)), ' to ') > 0 THEN public.norm_route(l.startingpoint)
+          ELSE public.norm_route(l.startingpoint) || ' → ' || public.norm_route(l.destination)
+        END, ', ') AS matched_legs
+      FROM public.legs_m2 l
+      WHERE ${legRouteSql.join(" AND ")}
+      GROUP BY l.m1key`
+    conditions.push(`((${instructionRouteSql.join(" AND ")}) OR lh.m1key IS NOT NULL)`)
+    labelledMatches.push({ label: LEG_MATCH_LABEL, sql: "lh.m1key IS NOT NULL" })
   }
 
   // Whole days: the end date includes everything created on that day.
@@ -1210,9 +1268,11 @@ export const searchInstructions = async ({ q, from, to, dateFrom, dateTo, client
     : "NULL"
 
   const sql = `
+    ${legHitsSql ? `WITH leg_hits AS (${legHitsSql})` : ""}
     SELECT DISTINCT ON (m.m1key)
       ${matchedFieldsSql} AS matched_fields,
       ${matchedContainersSql} AS matched_containers,
+      ${legHitsSql ? "lh.matched_legs" : "NULL"} AS matched_legs,
       m.pickup,
       m.dropoff,
       m.m1key,
@@ -1242,6 +1302,7 @@ export const searchInstructions = async ({ q, from, to, dateFrom, dateTo, client
     JOIN public.m5_client c ON m.client = c.m5clientkey
     LEFT JOIN public.shipment s ON m.shipment_type = s.shipkey
     LEFT JOIN public.invoice i ON m.m1key = i.m1key
+    ${legHitsSql ? "LEFT JOIN leg_hits lh ON lh.m1key = m.m1key" : ""}
     WHERE ${conditions.join(" AND ")}
     ORDER BY m.m1key DESC
   `
@@ -1256,9 +1317,10 @@ export const searchInstructions = async ({ q, from, to, dateFrom, dateTo, client
 }
 
 /**
- * Places used as starting points and destinations on existing instructions, for the
- * search bar's From/To suggestions. Spellings that only differ in case/spacing
- * (public.norm_route) are merged under the most used one. Most used places first.
+ * Places used as starting points and destinations on existing instructions and their
+ * assignment legs, for the search bar's From/To suggestions. Spellings that only differ
+ * in case/spacing (public.norm_route) are merged under the most used one. `count` is
+ * the number of instructions using the place. Most used places first.
  *
  * @returns {Promise<{from: {name: string, count: number}[], to: {name: string, count: number}[]}>}
  */
@@ -1270,22 +1332,32 @@ export const getInstructionRoutePlaces = async ({ clientId } = {}) => {
     clientFilter = `AND m.client = $1`
   }
 
-  const placesSql = (column) => `
+  // One row per (instruction, place) from the instruction's own route and its legs.
+  const placesSql = (instructionColumn, legPlaceSql) => `
     SELECT name, count::int AS count FROM (
       SELECT
-        lower(public.norm_route(m.${column})) AS place_key,
-        mode() WITHIN GROUP (ORDER BY public.norm_route(m.${column})) AS name,
-        COUNT(*) AS count
-      FROM public.m1_controller m
-      WHERE public.norm_route(m.${column}) <> '' ${clientFilter}
+        lower(place) AS place_key,
+        mode() WITHIN GROUP (ORDER BY place) AS name,
+        COUNT(DISTINCT m1key) AS count
+      FROM (
+        SELECT m.m1key, public.norm_route(m.${instructionColumn}) AS place
+        FROM public.m1_controller m
+        WHERE true ${clientFilter}
+        UNION ALL
+        SELECT m.m1key, ${legPlaceSql} AS place
+        FROM public.legs_m2 l
+        JOIN public.m1_controller m ON m.m1key = l.m1key
+        WHERE true ${clientFilter}
+      ) used
+      WHERE place <> ''
       GROUP BY 1
     ) places
     ORDER BY count DESC, name`
 
   try {
     const [from, to] = await Promise.all([
-      query(placesSql("pickup"), queryParams),
-      query(placesSql("dropoff"), queryParams),
+      query(placesSql("pickup", LEG_PLACE_COLUMNS.from), queryParams),
+      query(placesSql("dropoff", LEG_PLACE_COLUMNS.to), queryParams),
     ])
     return {
       from: from.recordset || from.rows || [],

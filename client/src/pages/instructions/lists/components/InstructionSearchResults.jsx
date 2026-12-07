@@ -9,13 +9,15 @@ const SPACE_BELOW_TABLE = 80
 const MIN_ROWS = 5
 const MAX_ROWS = 25
 
-// "Container" alone isn't useful when an instruction has many containers — name the ones that matched.
+// "Container" / "Assignment leg" alone aren't useful when an instruction has many of them —
+// name the ones that matched.
+const describeField = (result, field) => {
+  if (field === "Container" && result.matched_containers) return `Container ${result.matched_containers}`
+  if (field === "Assignment leg" && result.matched_legs) return `Leg ${result.matched_legs}`
+  return field
+}
 const describeMatch = (result) =>
-  (result.matched_fields || [])
-    .map((field) =>
-      field === "Container" && result.matched_containers ? `Container ${result.matched_containers}` : field,
-    )
-    .join(", ")
+  (result.matched_fields || []).map((field) => describeField(result, field)).join(", ")
 
 // A date-only search has no field matches; every result is in the range by definition.
 const describeMatchOrRange = (result) => describeMatch(result) || "Date range"
