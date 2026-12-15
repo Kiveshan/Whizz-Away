@@ -107,6 +107,121 @@ export function useContainerManagement({
     });
   }, []);
 
+  // ── Removed-row buffer ──────────────────────────────────────────────────────
+  // Lowering a container count drops rows off the end of that type. Users edit
+  // the count by typing, so going 20 → 100 passes through "1" or "" (0), which
+  // would otherwise wipe every captured row. Rows dropped by a count change are
+  // parked here (per type, in original order) and restored first when the count
+  // goes back up. Explicit row deletes do NOT go through this buffer.
+  const removedRowsRef = useRef({ "6m": [], "12m": [], Abnormal: [], BreakBulk: [] });
+
+  const clearRemovedRows = useCallback(() => {
+    removedRowsRef.current = { "6m": [], "12m": [], Abnormal: [], BreakBulk: [] };
+  }, []);
+
+  const parkRemovedRows = useCallback((rows) => {
+    const byType = {};
+    rows.forEach((r) => {
+      if (!byType[r.containerType]) byType[r.containerType] = [];
+      byType[r.containerType].push(r);
+    });
+    Object.entries(byType).forEach(([type, list]) => {
+      removedRowsRef.current[type] = [...list, ...(removedRowsRef.current[type] || [])];
+    });
+  }, []);
+
+  const takeRemovedRows = useCallback((type, n) => {
+    const parked = removedRowsRef.current[type] || [];
+    if (n <= 0 || parked.length === 0) return [];
+    const taken = parked.slice(0, n);
+    removedRowsRef.current[type] = parked.slice(n);
+    return taken;
+  }, []);
+
+  const needsWeightFor = useCallback(
+    () =>
+      isImport ||
+      isExport ||
+      String(shipmentTypeId) === "2" ||
+      String(shipmentTypeId) === "3",
+    [isImport, isExport, shipmentTypeId]
+  );
+
+  const makeBlankContainer = useCallback(
+    (type, id) => ({
+      id,
+      containerKey: null,
+      containerNum: "",
+      fileRef: "",
+      weight: needsWeightFor() ? "" : null,
+      containerType: type,
+      cargoDescription: "",
+      hazardous: false,
+      addSurcharges: false,
+      surchargeAmount: 0,
+      is_12m_surcharge: type === "12m",
+      surcharge_12m_amount: 0,
+      hazardousAmount: 0,
+      vgm: false,
+      vgmAmount: 0,
+    }),
+    [needsWeightFor]
+  );
+
+  // A restored row keeps its captured data, but its weight field must match the
+  // current shipment type (weight-bearing types use "" for empty, others null).
+  const normaliseRestored = useCallback(
+    (row, id) => {
+      const needsWeight = needsWeightFor();
+      const weight = needsWeight
+        ? row.weight === null || row.weight === undefined ? "" : row.weight
+        : null;
+      return { ...row, id, weight };
+    },
+    [needsWeightFor]
+  );
+
+  // ── adjustContainerCount ────────────────────────────────────────────────────
+  // Bring the number of rows of `type` to `newCount`: drop rows off the end
+  // (parking them) or append rows, restoring parked ones before adding blanks.
+
+  const adjustContainerCount = useCallback(
+    (type, newCount) => {
+      if (!CONTAINER_TYPES.includes(type)) return;
+      const target = Math.max(0, Number(newCount) || 0);
+      const current = containersRef.current;
+      const ofType = current.filter((c) => c.containerType === type);
+
+      if (target < ofType.length) {
+        const toRemove = ofType.slice(target);
+        parkRemovedRows(toRemove);
+        const removeSet = new Set(toRemove);
+        setContainersAndRef(current.filter((c) => !removeSet.has(c)));
+      } else if (target > ofType.length) {
+        const needed = target - ofType.length;
+        let nextId = current.length > 0 ? Math.max(...current.map((c) => c.id)) + 1 : 1;
+        const restored = takeRemovedRows(type, needed).map((r) =>
+          normaliseRestored(r, nextId++)
+        );
+        const blanks = Array.from({ length: needed - restored.length }, () =>
+          makeBlankContainer(type, nextId++)
+        );
+        setContainersAndRef([...current, ...restored, ...blanks]);
+      }
+    },
+    [setContainersAndRef, parkRemovedRows, takeRemovedRows, normaliseRestored, makeBlankContainer]
+  );
+
+  // Public setter: a wholesale replace (e.g. loading an instruction from the
+  // server) invalidates parked rows; functional updates keep them.
+  const setContainersPublic = useCallback(
+    (updater) => {
+      if (typeof updater !== "function") clearRemovedRows();
+      setContainersAndRef(updater);
+    },
+    [setContainersAndRef, clearRemovedRows]
+  );
+
   // ── clearContainerFieldError ────────────────────────────────────────────────
 
   const clearContainerFieldError = useCallback((containerId, fieldType) => {
@@ -137,56 +252,51 @@ export function useContainerManagement({
         return;
       }
 
+      // A fresh start (no current rows) discards anything parked from before.
+      if (currentContainers.length === 0) clearRemovedRows();
+
       // Group existing containers by type for data-preservation
       const byType = { "6m": [], "12m": [], Abnormal: [], BreakBulk: [] };
       currentContainers.forEach((c) => {
         if (byType[c.containerType]) byType[c.containerType].push(c);
       });
 
-      const needsWeight =
-        isImport ||
-        isExport ||
-        String(shipmentTypeId) === "2" ||
-        String(shipmentTypeId) === "3";
-
       const containersList = [];
       let nextId = 1;
 
-      const getOrCreate = (type, index) => {
+      // Keep the first `count` existing rows; park the rest; top up from the
+      // parked rows before creating blanks.
+      const build = (type, count) => {
         const existing = byType[type];
-        if (index < existing.length) {
-          return { ...existing[index], id: nextId++ };
+        existing.slice(0, count).forEach((c) => containersList.push({ ...c, id: nextId++ }));
+        if (existing.length > count) {
+          parkRemovedRows(existing.slice(count));
+          return;
         }
-        return {
-          id: nextId++,
-          containerKey: null,
-          containerNum: "",
-          fileRef: "",
-          weight: needsWeight ? "" : null,
-          containerType: type,
-          cargoDescription: "",
-          hazardous: false,
-          addSurcharges: false,
-          surchargeAmount: 0,
-          is_12m_surcharge: type === "12m",
-          surcharge_12m_amount: 0,
-          hazardousAmount: 0,
-          vgm: false,
-          vgmAmount: 0,
-        };
+        const needed = count - existing.length;
+        const restored = takeRemovedRows(type, needed);
+        restored.forEach((r) => containersList.push(normaliseRestored(r, nextId++)));
+        for (let i = restored.length; i < needed; i++) {
+          containersList.push(makeBlankContainer(type, nextId++));
+        }
       };
 
-      for (let i = 0; i < numSix; i++) containersList.push(getOrCreate("6m", i));
-      for (let i = 0; i < numTwelve; i++) containersList.push(getOrCreate("12m", i));
-      for (let i = 0; i < numAbnormal; i++) containersList.push(getOrCreate("Abnormal", i));
+      build("6m", numSix);
+      build("12m", numTwelve);
+      build("Abnormal", numAbnormal);
       if (isCrossHaul || numBreakBulk > 0) {
-        for (let i = 0; i < numBreakBulk; i++) containersList.push(getOrCreate("BreakBulk", i));
+        build("BreakBulk", numBreakBulk);
+      } else {
+        build("BreakBulk", 0);
       }
 
       setContainersAndRef(containersList);
       setIsContainerLoading(false);
     },
-    [isImport, isExport, isCrossHaul, isWeightBased, shipmentTypeId, setContainersAndRef]
+    [
+      isCrossHaul, setContainersAndRef, clearRemovedRows, parkRemovedRows,
+      takeRemovedRows, normaliseRestored, makeBlankContainer,
+    ]
   );
 
   // ── Rate amount helpers ─────────────────────────────────────────────────────
@@ -500,8 +610,9 @@ export function useContainerManagement({
 
   return {
     containers,
-    setContainers: setContainersAndRef,
+    setContainers: setContainersPublic,
     containersRef,
+    adjustContainerCount,
     containerFieldErrors,
     setContainerFieldErrors,
     isContainerLoading,
