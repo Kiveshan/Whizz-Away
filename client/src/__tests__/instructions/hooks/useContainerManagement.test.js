@@ -583,3 +583,84 @@ describe("changeContainersType", () => {
     expect(result.current.containersRef.current[0].containerType).toBe("6m");
   });
 });
+
+// ── Count edits keep captured rows (typing 20 → 100 passes through 1 / 10) ────
+
+describe("count edits preserve captured containers", () => {
+  const six = (n) => ({ num_six_meters: n, num_twelve_meters: 0, num_abnormal: 0, num_breakbulk: 0 });
+
+  function captureNumbers(result, n) {
+    act(() => {
+      result.current.setContainers((prev) =>
+        prev.map((c, i) => (i < n ? { ...c, containerNum: `MSCU${String(i).padStart(7, "0")}` } : c))
+      );
+    });
+  }
+
+  it("adjustContainerCount: 20 → 1 → 10 → 100 keeps all 20 captured rows in order", () => {
+    const { result } = renderContainerHook({ isImport: true });
+    act(() => result.current.initializeContainers([], six(20)));
+    captureNumbers(result, 20);
+
+    act(() => result.current.adjustContainerCount("6m", 1));
+    expect(result.current.containers).toHaveLength(1);
+    act(() => result.current.adjustContainerCount("6m", 10));
+    act(() => result.current.adjustContainerCount("6m", 100));
+
+    const rows = result.current.containers;
+    expect(rows).toHaveLength(100);
+    for (let i = 0; i < 20; i++) {
+      expect(rows[i].containerNum).toBe(`MSCU${String(i).padStart(7, "0")}`);
+    }
+    expect(rows.slice(20).every((c) => c.containerNum === "")).toBe(true);
+    expect(new Set(rows.map((c) => c.id)).size).toBe(100);
+  });
+
+  it("adjustContainerCount: clearing the field (0) then retyping restores rows", () => {
+    const { result } = renderContainerHook({ isImport: true });
+    act(() => result.current.initializeContainers([], six(5)));
+    captureNumbers(result, 5);
+    act(() => result.current.adjustContainerCount("6m", 0));
+    expect(result.current.containers).toHaveLength(0);
+    act(() => result.current.adjustContainerCount("6m", 5));
+    expect(result.current.containers.map((c) => c.containerNum)).toEqual([
+      "MSCU0000000", "MSCU0000001", "MSCU0000002", "MSCU0000003", "MSCU0000004",
+    ]);
+  });
+
+  it("initializeContainers (create page): 20 → 1 → 10 → 100 keeps captured rows", () => {
+    const { result } = renderContainerHook({ isImport: true });
+    act(() => result.current.initializeContainers([], six(20)));
+    captureNumbers(result, 20);
+    for (const n of [1, 10, 100]) {
+      act(() => result.current.initializeContainers(result.current.containersRef.current, six(n)));
+    }
+    const rows = result.current.containers;
+    expect(rows).toHaveLength(100);
+    expect(rows.filter((c) => c.containerNum !== "")).toHaveLength(20);
+    expect(rows[19].containerNum).toBe("MSCU0000019");
+  });
+
+  it("replacing the list wholesale discards parked rows", () => {
+    const { result } = renderContainerHook({ isImport: true });
+    act(() => result.current.initializeContainers([], six(3)));
+    captureNumbers(result, 3);
+    act(() => result.current.adjustContainerCount("6m", 1));
+    act(() => result.current.setContainers([...result.current.containersRef.current]));
+    act(() => result.current.adjustContainerCount("6m", 3));
+    expect(result.current.containers.slice(1).every((c) => c.containerNum === "")).toBe(true);
+  });
+
+  it("parked rows are restored only into their own container type", () => {
+    const { result } = renderContainerHook({ isImport: true });
+    act(() => result.current.initializeContainers([], six(2)));
+    captureNumbers(result, 2);
+    act(() => result.current.adjustContainerCount("6m", 0));
+    act(() => result.current.adjustContainerCount("12m", 2));
+    expect(result.current.containers.every((c) => c.containerNum === "")).toBe(true);
+    act(() => result.current.adjustContainerCount("6m", 2));
+    expect(
+      result.current.containers.filter((c) => c.containerType === "6m").map((c) => c.containerNum)
+    ).toEqual(["MSCU0000000", "MSCU0000001"]);
+  });
+});

@@ -16,6 +16,7 @@ export function useUpdateFormHandlers({
   shipmentTypes,
   initializeContainers,
   containersRef,
+  adjustContainerCount,
   fetchRates,
   setIsSetRate,
   setWeightRows,
@@ -358,41 +359,11 @@ export function useUpdateFormHandlers({
         const containerType = containerTypeMap[name];
 
         if (containerType) {
-          if (isIncreasing) {
-            const nextId =
-              containers.length > 0
-                ? Math.max(...containers.map((c) => c.id)) + 1
-                : 1;
-            const newContainers = Array.from({ length: difference }, (_, i) => ({
-              id: nextId + i,
-              containerKey: null,
-              containerNum: "",
-              weight:
-                isImport ||
-                formData.shipmentTypeId === "2" ||
-                formData.shipmentTypeId === "3"
-                  ? ""
-                  : null,
-              containerType,
-              cargoDescription: "",
-            }));
-            setContainers([...containers, ...newContainers]);
-            setIsContainerDataModified(true);
-          } else {
-            const ofType = containers.filter(
-              (c) => c.containerType === containerType
-            );
-            // Remove the last `difference` rows of this type, capped at how many
-            // actually exist (guards against a count/row desync producing a
-            // negative slice index that would under-remove).
-            const toRemove = ofType.slice(
-              Math.max(0, ofType.length - difference)
-            );
-            setContainers(
-              containers.filter((c) => !toRemove.includes(c))
-            );
-            setIsContainerDataModified(true);
-          }
+          // Rows dropped while the user is mid-typing (e.g. 20 → "1" → "10" →
+          // "100") are parked by the hook and restored when the count rises
+          // again, so captured container numbers are not lost.
+          adjustContainerCount(containerType, validValue);
+          setIsContainerDataModified(true);
           if (preservedContainers) {
             updatePreservedContainers(name, isIncreasing, difference);
           }
@@ -450,9 +421,7 @@ export function useUpdateFormHandlers({
     [
       formData,
       setFormData,
-      containers,
-      setContainers,
-      isImport,
+      adjustContainerCount,
       setIsContainerDataModified,
       preservedContainers,
       updatePreservedContainers,
