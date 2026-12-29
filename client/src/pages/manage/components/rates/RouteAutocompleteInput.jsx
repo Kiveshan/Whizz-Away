@@ -42,6 +42,10 @@ const RouteAutocompleteInput = ({ value, onChange, options = [], required, id })
           setOpen(true)
         }}
         onFocus={() => setOpen(true)}
+        // Tabbing away must close the list, or it covers the form's warnings.
+        onKeyDown={(e) => {
+          if (e.key === "Tab") setOpen(false)
+        }}
       />
       {open && filtered.length > 0 && (
         <ul className="route-autocomplete-list" role="listbox">

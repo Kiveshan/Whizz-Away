@@ -1,9 +1,10 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import api from "../../../../api.js"
 import Swal from "sweetalert2"
-import { normalize } from "./routeSimilarity.js"
+import { normalize, findClosestRoute } from "./routeSimilarity.js"
+import { confirmDifferentRoutes } from "../../utils/alertUtils.js"
 
 const isCoveredByPeriods = (dateStr, periods) =>
   periods.some((card) => {
@@ -30,12 +31,31 @@ const DriverRatePeriodsForm = ({
   const [showCoverageModal, setShowCoverageModal] = useState(false)
   const [showSaveModal, setShowSaveModal] = useState(false)
   const [cardErrors, setCardErrors] = useState({})
+  const [routeOptions, setRouteOptions] = useState([])
+
+  // Existing routes, to check a new name against. If this fails to load, the
+  // server still refuses a rename onto an existing route.
+  useEffect(() => {
+    api.get("/api/driver-rates/route-options")
+      .then((res) => setRouteOptions(Array.isArray(res.data) ? res.data : []))
+      .catch(() => setRouteOptions([]))
+  }, [])
 
   // Normalized comparison, matching the server: fixing whitespace is not a rename,
   // so it should not raise the "renaming this route" banner.
   const routeChanged =
     normalize(editStartingpoint) !== normalize(originalStartingpoint) ||
     normalize(editDestination) !== normalize(originalDestination)
+
+  // Same rules as the New Route form, but only for a rename, and never against
+  // this route's own old name (correcting its spelling is the point of renaming).
+  const isRoute = (opt, start, end) =>
+    normalize(opt.startingpoint) === normalize(start) && normalize(opt.destination) === normalize(end)
+  const otherRoutes = routeChanged
+    ? routeOptions.filter((opt) => !isRoute(opt, originalStartingpoint, originalDestination))
+    : []
+  const routeExists = otherRoutes.some((opt) => isRoute(opt, editStartingpoint, editDestination))
+  const similarRoute = findClosestRoute(editStartingpoint, editDestination, otherRoutes)
 
   // Compute coverage gaps on every render — fires automatically when periods change
   const uncoveredByInstruction = legDates.reduce((acc, leg) => {
@@ -139,7 +159,8 @@ const DriverRatePeriodsForm = ({
     onRemovePeriod(index)
   }
 
-  const openSaveModal = () => {
+  const openSaveModal = async () => {
+    if (routeExists) return
     if (!editStartingpoint.trim() || !editDestination.trim()) {
       alert("Starting point and destination cannot be empty.")
       return
@@ -170,6 +191,16 @@ const DriverRatePeriodsForm = ({
 
     setCardErrors(errors)
     if (Object.keys(errors).length > 0) return
+
+    if (similarRoute) {
+      const isDifferent = await confirmDifferentRoutes([
+        {
+          typed: `${editStartingpoint} → ${editDestination}`,
+          existing: `${similarRoute.startingpoint} → ${similarRoute.destination}`,
+        },
+      ])
+      if (!isDifferent) return
+    }
 
     setShowSaveModal(true)
   }
@@ -229,11 +260,45 @@ const DriverRatePeriodsForm = ({
           <button className="driver-rate-cancel-button" type="button" onClick={onCancel} disabled={loading}>
             Cancel
           </button>
-          <button className="driver-rate-save-button" type="button" onClick={openSaveModal} disabled={loading}>
+          <button className="driver-rate-save-button" type="button" onClick={openSaveModal} disabled={loading || routeExists}>
             {loading ? "Saving…" : "Save All"}
           </button>
         </div>
       </div>
+
+      {routeExists && (
+        <div
+          role="alert"
+          style={{
+            padding: "10px",
+            backgroundColor: "#fdecea",
+            border: "2px solid #d93025",
+            borderRadius: "4px",
+            marginBottom: "10px",
+            color: "#5f2120",
+          }}
+        >
+          <strong>Can't save:</strong> Another route already has this name. Choose a different name, or click Cancel to
+          keep this route as it was.
+        </div>
+      )}
+
+      {similarRoute && (
+        <div
+          role="status"
+          style={{
+            padding: "10px",
+            backgroundColor: "#fff3cd",
+            border: "1px solid #ffc107",
+            borderRadius: "4px",
+            marginBottom: "10px",
+            color: "#856404",
+          }}
+        >
+          <strong>Similar route exists:</strong> {similarRoute.startingpoint} → {similarRoute.destination}. Check the
+          spelling. If this is a different route, carry on and save.
+        </div>
+      )}
 
       {/* Coverage gap banner — compact strip with modal for details */}
       {uncoveredInstructions.length > 0 && (
@@ -391,7 +456,7 @@ const DriverRatePeriodsForm = ({
 
       {/* Bottom action bar */}
       <div className="driver-rate-button-container">
-        <button className="driver-rate-save-button" type="button" onClick={openSaveModal} disabled={loading}>
+        <button className="driver-rate-save-button" type="button" onClick={openSaveModal} disabled={loading || routeExists}>
           {loading ? "Saving…" : "Save All"}
         </button>
         <button className="driver-rate-cancel-button" type="button" onClick={onCancel} disabled={loading}>

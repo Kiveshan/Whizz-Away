@@ -2,6 +2,8 @@
 
 import { useState, useEffect } from "react"
 import { FaTrash } from "react-icons/fa";
+import { normalize, findClosestRoute } from "../rates/routeSimilarity.js"
+import { confirmDifferentRoutes } from "../../utils/alertUtils.js"
 
 // Scroll a card (or the duplicates summary) into view and flash it.
 const revealElement = (id) => {
@@ -176,6 +178,30 @@ const ClientRatesForm = ({ clientData, loading, onSave, onCancel }) => {
   const duplicatesOf = new Map()
   duplicateGroups.forEach((group) => group.forEach((i) => duplicatesOf.set(i, group.filter((j) => j !== i))))
 
+  // Likely misspellings of another card's route. Only a warning: a similar name
+  // can be a genuinely different place. Checked only on cards that are new or
+  // renamed, so a client's saved routes aren't flagged every time they're opened.
+  const savedRates = new Map((clientData.rates || []).map((rate) => [rate.client_rate_id, rate]))
+  const similarTo = new Map()
+  rates.forEach((rate, i) => {
+    if (duplicatesOf.has(i)) return
+    const saved = rate.client_rate_id ? savedRates.get(rate.client_rate_id) : null
+    if (
+      saved &&
+      normalize(saved.starting_point) === normalize(rate.starting_point) &&
+      normalize(saved.destination) === normalize(rate.destination)
+    ) {
+      return
+    }
+    const match = findClosestRoute(
+      rate.starting_point,
+      rate.destination,
+      rates.filter((other) => other !== rate),
+      { start: "starting_point" },
+    )
+    if (match) similarTo.set(i, rates.indexOf(match))
+  })
+
   const scrollToElement = (id) => {
     // The target card may be hidden by the search filter: clear it and let the
     // effect above scroll once the full list has rendered.
@@ -216,6 +242,15 @@ const ClientRatesForm = ({ clientData, loading, onSave, onCancel }) => {
     if (duplicateGroups.length > 0) {
       scrollToElement("rate-duplicates-summary")
       return
+    }
+    if (similarTo.size > 0) {
+      const isDifferent = await confirmDifferentRoutes(
+        [...similarTo].map(([i, match]) => ({ typed: routeTitle(rates[i]), existing: routeTitle(rates[match]) })),
+      )
+      if (!isDifferent) {
+        scrollToElement(`rate-entry-${[...similarTo.keys()][0]}`)
+        return
+      }
     }
     const success = await onSave(rates)
     if (success) {
@@ -297,6 +332,22 @@ const ClientRatesForm = ({ clientData, loading, onSave, onCancel }) => {
           font-size: 0.85rem;
           font-weight: 600;
           margin: 0 0 0.5rem;
+        }
+        .rate-save-blocked {
+          text-align: center;
+          font-size: 0.95rem;
+        }
+        .rate-similar-note {
+          background: #fff3cd;
+          border: 1px solid #ffc107;
+          border-radius: 4px;
+          color: #856404;
+          font-size: 0.85rem;
+          margin: 0 0 0.5rem;
+          padding: 8px 10px;
+        }
+        .rate-similar-note .rate-jump-link {
+          color: #856404;
         }
         .rate-duplicates-summary {
           border: 2px solid #d93025;
@@ -445,6 +496,20 @@ const ClientRatesForm = ({ clientData, loading, onSave, onCancel }) => {
                           </button>
                         </span>
                       ))}
+                    </p>
+                  )}
+
+                  {similarTo.has(i) && (
+                    <p className="rate-similar-note" role="status">
+                      <strong>Similar route exists:</strong> {routeTitle(rates[similarTo.get(i)])} (
+                      <button
+                        type="button"
+                        className="rate-jump-link"
+                        onClick={() => scrollToElement(`rate-entry-${similarTo.get(i)}`)}
+                      >
+                        Rate #{similarTo.get(i) + 1}
+                      </button>
+                      ). If you meant that one, edit that card and remove this one. Otherwise, carry on and save.
                     </p>
                   )}
 
@@ -608,8 +673,25 @@ const ClientRatesForm = ({ clientData, loading, onSave, onCancel }) => {
           </div>
         </div>
 
+        {duplicateGroups.length > 0 && (
+          <p className="rate-duplicate-note rate-save-blocked">
+            Can't save: the same route is listed more than once.{" "}
+            <button
+              type="button"
+              className="rate-jump-link"
+              onClick={() => scrollToElement("rate-duplicates-summary")}
+            >
+              Show me
+            </button>
+          </p>
+        )}
+
         <div className="manage-button-container">
-          <button type="submit" className="manage-save-button" disabled={loading || !isFormValid}>
+          <button
+            type="submit"
+            className="manage-save-button"
+            disabled={loading || !isFormValid || duplicateGroups.length > 0}
+          >
             {loading ? "Saving..." : "Save"}
           </button>
           

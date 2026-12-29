@@ -198,6 +198,7 @@ const createDriverRateHandler = async (req, res) => {
 
     res.status(201).json(newDriverRate)
   } catch (err) {
+    if (err.code === "ROUTE_EXISTS") return res.status(409).json({ error: err.message })
     console.error("Error creating driver rate:", err)
     res.status(500).json({ error: err.message || "Failed to create driver rate" })
   }
@@ -273,6 +274,7 @@ const updateDriverRateHandler = async (req, res) => {
 
     res.json(result.data)
   } catch (err) {
+    if (err.code === "ROUTE_EXISTS") return res.status(409).json({ error: err.message })
     console.error(`Error updating driver rate ${req.params.id}:`, err)
     res.status(500).json({ error: "Failed to update driver rate" })
   }
@@ -411,6 +413,7 @@ const saveRoutePeriodsHandler = async (req, res) => {
     const result = await saveRoutePeriods(startingpoint, destination, periods, originalStartingpoint, originalDestination)
     res.json({ periods: result.data, renamedInstructions: result.renamedInstructions || [] })
   } catch (err) {
+    if (err.code === "ROUTE_EXISTS") return res.status(409).json({ error: err.message })
     console.error("Error saving route periods:", err)
     res.status(500).json({ error: "Failed to save route periods" })
   }

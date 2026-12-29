@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react"
 import api from "../../../../api.js"
 import { normalize, findClosestRoute } from "./routeSimilarity.js"
+import { confirmDifferentRoutes } from "../../utils/alertUtils.js"
 import RouteAutocompleteInput from "./RouteAutocompleteInput.jsx"
 
 const DriverRateForm = ({ driverRate, loading, isEditing, onSave, onCancel, onChange }) => {
@@ -38,7 +39,7 @@ const DriverRateForm = ({ driverRate, loading, isEditing, onSave, onCancel, onCh
     )
     setDuplicateWarning(
       exists
-        ? "This route already exists. Use Edit on the route to add a new period instead."
+        ? "This route already exists, so it can't be saved again. Click Cancel, then use Edit on the existing route to change its rates or add a new period."
         : "",
     )
     // Only offer a "did you mean?" suggestion when it isn't already an exact match.
@@ -68,6 +69,16 @@ const DriverRateForm = ({ driverRate, loading, isEditing, onSave, onCancel, onCh
     ) {
       alert("Effective To date cannot be before Effective From date.")
       return
+    }
+
+    if (suggestedRoute) {
+      const isDifferent = await confirmDifferentRoutes([
+        {
+          typed: `${driverRate.startingpoint} → ${driverRate.destination}`,
+          existing: `${suggestedRoute.startingpoint} → ${suggestedRoute.destination}`,
+        },
+      ])
+      if (!isDifferent) return
     }
 
     const success = await onSave(driverRate)
@@ -115,16 +126,17 @@ const DriverRateForm = ({ driverRate, loading, isEditing, onSave, onCancel, onCh
 
         {duplicateWarning && (
           <div
+            role="alert"
             style={{
               padding: "10px",
-              backgroundColor: "#fff3cd",
-              border: "1px solid #ffc107",
+              backgroundColor: "#fdecea",
+              border: "2px solid #d93025",
               borderRadius: "4px",
               marginBottom: "10px",
-              color: "#856404",
+              color: "#5f2120",
             }}
           >
-            <strong>⚠ Note:</strong> {duplicateWarning}
+            <strong>Can't save:</strong> {duplicateWarning}
           </div>
         )}
 
@@ -145,8 +157,8 @@ const DriverRateForm = ({ driverRate, loading, isEditing, onSave, onCancel, onCh
             }}
           >
             <span>
-              <strong>Did you mean:</strong> {suggestedRoute.startingpoint} → {suggestedRoute.destination}? This looks
-              like an existing route — using a different spelling will create a duplicate.
+              <strong>Similar route exists:</strong> {suggestedRoute.startingpoint} → {suggestedRoute.destination}. If
+              you meant that one, click Use this route. Otherwise, carry on and save.
             </span>
             <button
               type="button"
