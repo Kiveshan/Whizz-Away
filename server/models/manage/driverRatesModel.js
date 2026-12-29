@@ -82,6 +82,32 @@ const getDriverRateById = async (id) => {
   }
 }
 
+// Refuse to create a route, or rename one, onto a route that already exists. The
+// unique index only covers route + effective_from, so without this the same route
+// could be added again under a different start date. Run inside a transaction: the
+// lock makes two simultaneous saves of the same route wait for each other.
+const assertRouteIsNew = async (client, startingpoint, destination) => {
+  await client.query(
+    `SELECT pg_advisory_xact_lock(
+       hashtext(lower(public.norm_route($1)) || ' -> ' || lower(public.norm_route($2))))`,
+    [startingpoint, destination],
+  )
+  const existing = await client.query(
+    `SELECT 1 FROM m5_driver_rate
+     WHERE lower(public.norm_route(startingpoint)) = lower(public.norm_route($1))
+       AND lower(public.norm_route(destination)) = lower(public.norm_route($2))
+     LIMIT 1`,
+    [startingpoint, destination],
+  )
+  if (existing.rows.length) {
+    const err = new Error(
+      `The route "${startingpoint} → ${destination}" already exists. Use Edit on that route to change its rates or add a new period.`,
+    )
+    err.code = "ROUTE_EXISTS"
+    throw err
+  }
+}
+
 const createDriverRate = async (driverRateData) => {
   let client
   try {
@@ -138,6 +164,9 @@ const createDriverRate = async (driverRateData) => {
     const effectiveFrom = effective_from || new Date().toISOString().split('T')[0]
     const effectiveTo = effective_to || null
 
+    await client.query("BEGIN")
+    await assertRouteIsNew(client, startingpoint, destination)
+
     const result = await client.query(
       `INSERT INTO m5_driver_rate (
         startingpoint, destination,
@@ -157,8 +186,10 @@ const createDriverRate = async (driverRateData) => {
         effectiveTo,
       ],
     )
+    await client.query("COMMIT")
     return result.rows[0]
   } catch (err) {
+    if (client) await client.query("ROLLBACK")
     console.error("Error creating driver rate:", err.code, err.message)
     throw err
   } finally {
@@ -185,6 +216,17 @@ const updateDriverRate = async (id, driverRateData) => {
       effective_from,
       effective_to,
     } = driverRateData
+
+    // Moving this row to a different route must not land on one that exists.
+    const current = checkResult.rows[0]
+    const newStart = normalizeName(startingpoint ?? current.startingpoint)
+    const newDest = normalizeName(destination ?? current.destination)
+    if (
+      newStart.toLowerCase() !== normalizeName(current.startingpoint).toLowerCase() ||
+      newDest.toLowerCase() !== normalizeName(current.destination).toLowerCase()
+    ) {
+      await assertRouteIsNew(client, newStart, newDest)
+    }
 
     const updateFields = []
     const queryParams = []
@@ -705,6 +747,8 @@ export const saveRoutePeriods = async (startingpoint, destination, periods, orig
   try {
     client = await pool.connect()
     await client.query("BEGIN")
+
+    if (isRename) await assertRouteIsNew(client, startingpoint, destination)
 
     await client.query(
       `DELETE FROM m5_driver_rate
